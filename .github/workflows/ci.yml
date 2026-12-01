@@ -1,0 +1,60 @@
+# テスト一式を回す。PR では最後のコミットで全部が通ったものだけをマージする
+# 手元では scripts/ci-local.sh で同じ一式を流す（片方を変えたら、もう片方も直す）
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# PR は、続けて push したら古い実行を止める。
+# main への push と手動実行は、コミットごとに group を分け、実行中のものは止めない
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # 秘密情報の走査と PIT は、別のジョブにせず build のジョブで流す（ジョブごとに分単位で切り上げて課金されるので、数秒の走査に 1 分を払わず、PIT のジョブで準備とコンパイルを繰り返さない）
+  build:
+    name: 秘密情報の走査・build・全テスト・PIT
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # scripts/ci-local.sh の gitleaks のイメージと版を揃える
+      GITLEAKS_VERSION: 8.30.1
+      # 公式のリリースの gitleaks_8.30.1_checksums.txt にある値
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      # Action は版の名前でなくコミットで固定する（版の名前は付け替えられるため）
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # 今の中身だけでなく、全部の履歴を走査する
+          # 取得の後の手順は git の認証を使わないので、トークンをランナーに残さない（既定は残す）
+          persist-credentials: false
+      # Action（gitleaks-action は MIT でない独自のライセンス）でなく、MIT の本体を、チェックサムを確かめて使う
+      - name: gitleaks を取ってくる
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      # 見つけた値はログに出さない（--redact）。見つかれば、build を待たずに失敗する
+      - name: 秘密情報の走査
+        run: '"$RUNNER_TEMP/gitleaks" git --redact --verbose .'
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      # キャッシュは MIT の basic にする（既定のキャッシュは独自ライセンスの部品を使う）
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+      # テストは Testcontainers で MySQL のコンテナを立てる（ランナーの Docker を使う）
+      - name: build・全テスト
+        run: ./gradlew build
+      - name: PIT
+        run: ./gradlew pitest
