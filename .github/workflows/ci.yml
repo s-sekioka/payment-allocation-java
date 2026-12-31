@@ -1,5 +1,5 @@
 # テスト一式を回す。PR では最後のコミットで全部が通ったものだけをマージする
-# 手元では scripts/ci-local.sh で同じ一式を流す（片方を変えたら、もう片方も直す）
+# 手元では scripts/ci-local.sh で同じ一式を流す（片方を変えたら、もう片方も直す。同じコードで通っていれば飛ばすのは、CI だけ）
 name: CI
 
 on:
@@ -45,16 +45,54 @@ jobs:
       # 見つけた値はログに出さない（--redact）。見つかれば、build を待たずに失敗する
       - name: 秘密情報の走査
         run: '"$RUNNER_TEMP/gitleaks" git --redact --verbose .'
+      # 同じコードで build・全テスト・PIT が一度通っていれば、この先は飛ばす（文書だけを変えたときなど）。秘密情報の走査は、文書にも要るのでいつも流す。
+      # 「同じコード」は、文書（docs/ の下と、一番上のフォルダの .md）を除く全部のファイルの中身で比べる。種類の分からないファイルが増えたときは、流す側に倒れる
+      - name: コードの中身の印を作る
+        id: code
+        shell: bash # パイプの途中の失敗も落とす（既定の書き方だと、git が失敗しても空の印ができる）
+        run: |
+          hash=$(git ls-files -s -- . ':(exclude)docs/' ':(exclude,glob)*.md' | sha256sum | cut -d ' ' -f 1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - name: 同じコードで通った記録を探す
+        id: record
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/passed
+          key: passed-${{ steps.code.outputs.hash }}
+          lookup-only: true
+      # 手動の実行と、フォークからの PR では、記録があってもいつも流す（フォークの PR は、途中のコミットで ci.yml を書き換えて、通った記録を自分で作れてしまうため）
+      - name: build・全テスト・PIT を飛ばすかを決める
+        id: passed
+        if: >-
+          steps.record.outputs.cache-hit == 'true' && github.event_name != 'workflow_dispatch' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          echo "build・全テスト・PIT は飛ばした。文書を除いて同じ中身のコードで、前に通っているため" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        if: steps.passed.outputs.skip != 'true'
         with:
           distribution: temurin
           java-version: '25'
       # キャッシュは MIT の basic にする（既定のキャッシュは独自ライセンスの部品を使う）
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        if: steps.passed.outputs.skip != 'true'
         with:
           cache-provider: basic
       # テストは Testcontainers で MySQL のコンテナを立てる（ランナーの Docker を使う）
       - name: build・全テスト
+        if: steps.passed.outputs.skip != 'true'
         run: ./gradlew build
       - name: PIT
+        if: steps.passed.outputs.skip != 'true'
         run: ./gradlew pitest
+      # ここに来るのは、build・全テスト・PIT が全部通ったときだけ
+      - name: 通ったことを書く
+        if: steps.passed.outputs.skip != 'true'
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/passed"
+      - name: 通ったことを残す
+        if: steps.passed.outputs.skip != 'true' && steps.record.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/passed
+          key: passed-${{ steps.code.outputs.hash }}

@@ -224,7 +224,7 @@ CI と同じ一式（build・全テスト、PIT、gitleaks による全部の履
 ./scripts/ci-local.sh
 ```
 
-GitHub Actions の CI（`.github/workflows/ci.yml`）も、PR と `main` への push で同じ一式を流します。
+GitHub Actions の CI（`.github/workflows/ci.yml`）も、PR と `main` への push で同じ一式を流します。文書だけを変えたときなど、同じコードで一度通っていれば、build・全テストと PIT は飛ばします（秘密情報の走査はいつも流します）。
 
 API の一覧と、応答や一覧の細かい決まりは、[docs/API.md](docs/API.md) にあります。
 
