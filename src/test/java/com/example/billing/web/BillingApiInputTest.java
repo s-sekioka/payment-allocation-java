@@ -216,6 +216,22 @@ class BillingApiInputTest {
 		assertThat(count("invoice")).isEqualTo(1);
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "2026-12-29T15:00:00.000Z", "2026-12-30T00:00:00" })
+	void 請求の期日が時刻つきなら時刻を捨てずに400で項目名と理由を返し請求は作られない(String dueDate) throws Exception {
+		// 1 つ目は、日本の 12-30 の 0:00 を JavaScript の Date のまま送った形。時刻と Z を捨てて受けると、期日が 1 日前の 12-29 になる
+		mvc.perform(post("/invoices").contentType(MediaType.APPLICATION_JSON).content("""
+				{"customerId": %d, "amount": 100, "dueDate": "%s"}
+				""".formatted(customerId, dueDate)))
+			.andExpect(status().isBadRequest())
+			.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+			.andExpect(jsonPath("$.errors.length()").value(1))
+			.andExpect(jsonPath("$.errors[0].field").value("dueDate"))
+			.andExpect(jsonPath("$.errors[0].reason").value("InvalidFormat"));
+
+		assertThat(count("invoice")).isEqualTo(1);
+	}
+
 	@Test
 	void 請求の期日が1000年1月1日なら作れてDBにも同じ日付が入る() throws Exception {
 		mvc.perform(post("/invoices").contentType(MediaType.APPLICATION_JSON).content("""

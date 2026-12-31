@@ -12,7 +12,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * {@link InvoiceSearchService} を、わざと N+1 になる書き方にした版。テストでだけ使う。
- * 条件・並び・応答への詰め替え（{@link InvoiceSummary#of}）は本物と同じで、関連の読み方だけが違う。
+ * 条件・並び・応答への詰め替え（{@link InvoiceSummary#of}）は本物と同じ。
+ * 違うのは、関連を1件ずつ読むことと、請求の1ページを、ID を先に選ばず1本で読むこと。
  */
 @TestConfiguration(proxyBeanMethods = false)
 class BrokenInvoiceSearches {
@@ -39,7 +40,7 @@ class BrokenInvoiceSearches {
 
 		@Transactional(readOnly = true)
 		public Page<InvoiceSummary> search(InvoiceSearchCondition condition, int page, int size) {
-			// findAll(spec, pageable) には EntityGraph を付けてあるので、付かない読み方（fluent の findBy）で読む
+			// EntityGraph を付けずに、請求だけを読む
 			Page<Invoice> found = invoices.findBy(condition.toSpecification(),
 					query -> query.page(PageRequest.of(page, size, InvoiceSearchService.ORDER)));
 			// 取引先の名前と入金の項目は、InvoiceSummary.of が触ったときに1件ずつ読まれる

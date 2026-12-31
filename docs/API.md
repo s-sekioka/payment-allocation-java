@@ -41,11 +41,11 @@ curl 'http://localhost:8080/payment-notifications?status=PENDING'
 | メソッド | パス | すること |
 |---|---|---|
 | POST | `/customers` | 取引先を作る（`{"name": "株式会社テスト"}`） |
-| POST | `/invoices` | 請求を作る（`{"customerId": 1, "amount": 10000, "dueDate": "2026-11-30"}`。`dueDate` は過去の日付も受けるが、1000-01-01 より前と 9999-12-31 より後は 400） |
+| POST | `/invoices` | 請求を作る（`{"customerId": 1, "amount": 10000, "dueDate": "2026-11-30"}`。`dueDate` は過去の日付も受けるが、1000-01-01 より前と 9999-12-31 より後は 400。時刻つき（`2026-11-30T00:00:00Z` など）も 400） |
 | GET | `/invoices` | 請求を探す（`customerId`・`status`（複数可）・`dueFrom`・`dueTo`、`page`・`size`）。入金の内訳（当てた額・振込日など）と一緒に、期日の古い順に返す。`dueFrom` が `dueTo` より後なら 400。`dueFrom`・`dueTo` は 1000-01-01 より前と 9999-12-31 より後も 400 |
 | GET | `/invoices/overdue` | 期日を過ぎても残高のある請求の一覧（期日の翌日から、日本の日付で数える。何日過ぎたかを含む。`customerId` で取引先を絞れる。`page`・`size`） |
 | GET | `/invoices/{id}` | 請求を読む（請求残高と状態、入金の内訳を含む。検索の 1 件と同じ形） |
-| POST | `/invoices/{id}/payments` | 入金を記録して請求に当てる（`{"amount": 3000, "paidOn": "2026-11-02"}`。`paidOn` は銀行の明細の振込日で必須、範囲は 1000-01-01 から受け付けた日まで。未来の日付と 1000-01-01 より前は 400） |
+| POST | `/invoices/{id}/payments` | 入金を記録して請求に当てる（`{"amount": 3000, "paidOn": "2026-11-02"}`。`paidOn` は銀行の明細の振込日で必須、範囲は 1000-01-01 から受け付けた日まで。未来の日付・1000-01-01 より前・時刻つきは 400） |
 | POST | `/payment-notifications` | 決済サービスの入金の通知を受ける（`{"provider": "example-pay", "notificationId": "evt_1", "invoiceId": 1, "amount": 3000}`）。入金にしたら 201、請求が無ければ入金にせず確認待ちで 202、同じ通知の 2 回目は前の結果（確認待ちなら 202、それ以外は 200）、同じ通知の ID で中身が違えば 409。決済サービスの名前と通知の ID は、英数字と `_` `-` `.` `:` だけ（大文字小文字は区別する） |
 | GET | `/payment-notifications?status=PENDING` | 確認待ちの通知の一覧（担当者が使う。`page`・`size`） |
 | POST | `/payment-notifications/{id}/accept` | 確認待ちの通知を、選んだ請求で入金にする（`{"invoiceId": 1}`）。同じ請求で 2 回認めても入金は 1 件 |
@@ -54,6 +54,8 @@ curl 'http://localhost:8080/payment-notifications?status=PENDING'
 決済の通知の API（受ける・認める・退ける）の応答の `paymentId`・`allocatedAmount`（当てた額）・`unallocatedAmount`（まだ当てていない額）は、入金にした通知だけが持ち、`amount = allocatedAmount + unallocatedAmount` です。入金にしていない通知（確認待ち・退けた）では、3 つとも null です（項目はあります）。
 
 失敗は ProblemDetail（`application/problem+json`）で返します。入力の誤りの 400 には、項目が分かるときは、悪い項目の名前と理由（`errors`）が入ります。
+
+同じ請求や通知への処理が重なり、行のロックを 5 秒待っても順番が来なかったとき（または、互いに待ち合って DB に戻されたとき）は 503 です。何も記録していないので、同じ要求をそのまま送り直せます。
 
 一覧（`GET /invoices`・`GET /invoices/overdue`・確認待ちの通知の一覧）について:
 

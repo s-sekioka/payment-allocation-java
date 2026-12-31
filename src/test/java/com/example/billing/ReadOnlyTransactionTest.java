@@ -1,12 +1,19 @@
 package com.example.billing;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.everyItem;
+import static org.hamcrest.Matchers.is;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 
 import com.example.billing.SqlRecorder.Recorded;
@@ -28,15 +35,17 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.mysql.MySQLContainer;
 
 /**
  * 一覧と詳細を読む API が、1 回の要求の SQL を 1 つの読むだけのトランザクションで読むことを確かめる。
  * <ul>
  * <li>開いたセッションの数（Hibernate の統計）が 1 つ。トランザクションが無いと、リポジトリを呼ぶたびに別のセッションになり、
- * 1ページ・全件数と、消し込みが別々の時点を読みうる
+ * 1ページ分の ID・全件数・請求・消し込みが別々の時点を読みうる
  * <li>どの SQL も、読むだけのトランザクションの中で出る（{@link SqlRecorder} が SQL を用意したときの状態を残す）
  * </ul>
- * 今は関連をすべて結合して読んでいるので、トランザクションが無くても応答は同じになる。応答だけを見るテストでは、外れても気づけない。
+ * 途中でほかの接続が請求を変えなければ、トランザクションが無くても応答は同じになる。ふつうに応答だけを見るテストでは、外れても気づけない。
+ * ID を先に選ぶ検索では、ID を選んだ後に請求を変えて、応答が変更の前のままなことも確かめる。
  */
 @SpringBootTest(properties = { "spring.jpa.properties.hibernate.generate_statistics=true", SqlRecorder.PROPERTY })
 @AutoConfigureMockMvc
@@ -78,7 +87,7 @@ class ReadOnlyTransactionTest {
 		Tables.clear(jdbc);
 		clock.set(Instant.parse("2026-11-02T03:00:00Z"));
 		long customerId = customers.save(new Customer("株式会社テスト")).getId();
-		// どれも期日を過ぎて残高がある（延滞の一覧にも出る）。3 件を size 2 で読むと、1ページ・全件数・消し込みの 3 本が出る
+		// どれも期日を過ぎて残高がある（延滞の一覧にも出る）。3 件を size 2 で読むと、1ページ分の ID・全件数・請求・消し込みの 4 本が出る
 		for (int i = 0; i < 3; i++) {
 			invoiceId = invoiceService.create(customerId, new Yen(10_000), LocalDate.of(2026, 10, 1).plusDays(i)).getId();
 			allocationService.receive(invoiceId, new Yen(1_000), PAID_ON);
@@ -92,8 +101,31 @@ class ReadOnlyTransactionTest {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.page.totalElements").value(3)));
 
-		assertThat(recorded).hasSize(3);
+		assertThat(recorded).hasSize(4);
 		assertThat(statistics.getSessionOpenCount()).isEqualTo(1);
+	}
+
+	@Test
+	void 請求のIDを選んだ後に別の接続が請求を変えても応答は変える前のまま() throws Throwable {
+		List<String> interrupted = new ArrayList<>();
+
+		SqlRecorder.record(sql -> {
+			// ID を選んだ後、選んだ請求を取引先と読む SQL の直前
+			if (sql.contains(" join customer ") && interrupted.isEmpty()) {
+				interrupted.add(sql);
+				別の接続で全部の請求を入金済みにする();
+			}
+		}, () -> mvc.perform(get("/invoices").param("size", "2"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content.length()").value(2))
+			.andExpect(jsonPath("$.content[*].status").value(everyItem(is("PARTIALLY_PAID"))))
+			.andExpect(jsonPath("$.content[*].balance").value(everyItem(is(9_000)))));
+
+		// 割り込んだのは、ID で請求を読む SQL の前。変更はコミットされていて、次の要求には見える
+		assertThat(interrupted).singleElement().asString().contains(" where i1_0.id in (");
+		mvc.perform(get("/invoices").param("size", "2"))
+			.andExpect(jsonPath("$.content[*].status").value(everyItem(is("PAID"))))
+			.andExpect(jsonPath("$.content[*].balance").value(everyItem(is(0))));
 	}
 
 	@Test
@@ -110,7 +142,7 @@ class ReadOnlyTransactionTest {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.page.totalElements").value(3)));
 
-		assertThat(recorded).hasSize(3);
+		assertThat(recorded).hasSize(4);
 		assertThat(statistics.getSessionOpenCount()).isEqualTo(1);
 	}
 
@@ -127,6 +159,18 @@ class ReadOnlyTransactionTest {
 
 		assertThat(recorded).hasSize(2);
 		assertThat(statistics.getSessionOpenCount()).isEqualTo(1);
+	}
+
+	/** 要求のトランザクションに混ざらないよう、アプリのプールの外に張った接続で変え、すぐにコミットする。 */
+	private static void 別の接続で全部の請求を入金済みにする() {
+		MySQLContainer mysql = TestcontainersConfiguration.MYSQL;
+		try (Connection other = DriverManager.getConnection(mysql.getJdbcUrl(), mysql.getUsername(),
+				mysql.getPassword()); Statement update = other.createStatement()) {
+			update.executeUpdate("update invoice set balance = 0, status = 'PAID'");
+		}
+		catch (SQLException e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	/** 要求の間に出た SQL を返す。どの SQL も読むだけのトランザクションの中で出たことを、ここで確かめる。 */

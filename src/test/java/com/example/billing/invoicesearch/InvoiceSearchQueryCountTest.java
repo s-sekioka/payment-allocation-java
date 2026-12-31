@@ -88,7 +88,7 @@ class InvoiceSearchQueryCountTest {
 	}
 
 	@Test
-	void 一覧のSQLの数は1ページの件数によらず3本() throws Throwable {
+	void 一覧のSQLの数は1ページの件数によらず4本() throws Throwable {
 		// どちらもページが埋まるので、全件数を数える SQL も出る
 		long one = SQLの数(() -> mvc.perform(get("/invoices").param("size", "1"))
 			.andExpect(status().isOk())
@@ -100,32 +100,32 @@ class InvoiceSearchQueryCountTest {
 			.andExpect(jsonPath("$.content[19].customerName").value("取引先19"))
 			.andExpect(jsonPath("$.content[19].allocations.length()").value(2)));
 
-		// 請求の1ページ（取引先を結合）・全件数・消し込み（入金を結合、1ページ分の請求の ID を IN で）
-		assertThat(one).isEqualTo(3);
-		assertThat(twenty).isEqualTo(3);
+		// 1ページ分の請求の ID・全件数・請求（取引先を結合、ID を IN で）・消し込み（入金を結合、1ページ分の請求の ID を IN で）
+		assertThat(one).isEqualTo(4);
+		assertThat(twenty).isEqualTo(4);
 	}
 
 	@Test
-	void ページが埋まらなければ全件数のSQLを省くので2本() throws Throwable {
+	void ページが埋まらなければ全件数のSQLを省くので3本() throws Throwable {
 		// 20件しか無いのに 21件のページを頼むと、Spring Data は全件数を数えずに 20 と分かる
 		long count = SQLの数(() -> mvc.perform(get("/invoices").param("size", "21"))
 			.andExpect(jsonPath("$.content.length()").value(INVOICES))
 			.andExpect(jsonPath("$.page.totalElements").value(INVOICES)));
 
-		assertThat(count).isEqualTo(2);
+		assertThat(count).isEqualTo(3);
 	}
 
 	@Test
-	void 請求が無ければ消し込みを読まないので2本() throws Throwable {
+	void 請求が無ければ請求の本体と消し込みを読まないので2本() throws Throwable {
 		long count = SQLの数(() -> mvc.perform(get("/invoices").param("page", "1").param("size", "20"))
 			.andExpect(jsonPath("$.content.length()").value(0)));
 
-		// 請求の1ページ（空）と全件数。空のページで読み飛ばしがあると、Spring Data は全件数を数える
+		// 1ページ分の請求の ID（空）と全件数。空のページで読み飛ばしがあると、Spring Data は全件数を数える
 		assertThat(count).isEqualTo(2);
 	}
 
 	@Test
-	void 延滞の一覧のSQLの数も1ページの件数によらず3本() throws Throwable {
+	void 延滞の一覧のSQLの数も1ページの件数によらず4本() throws Throwable {
 		// 期日は 2026-11-30 から 20 日分。日本の 2027-01-01 には全部が延滞（どれも一部入金で残高がある）
 		clock.set(Instant.parse("2027-01-01T03:00:00Z"));
 
@@ -137,8 +137,8 @@ class InvoiceSearchQueryCountTest {
 			.andExpect(jsonPath("$.content[19].customerName").value("取引先19"))
 			.andExpect(jsonPath("$.content[19].allocations.length()").value(2)));
 
-		assertThat(one).isEqualTo(3);
-		assertThat(twenty).isEqualTo(3);
+		assertThat(one).isEqualTo(4);
+		assertThat(twenty).isEqualTo(4);
 	}
 
 	@Test
@@ -162,6 +162,23 @@ class InvoiceSearchQueryCountTest {
 			.andExpect(jsonPath("$.content[19].customerName").value("取引先0"))
 			.andExpect(jsonPath("$.content[19].allocations.length()").value(2)));
 
+		// 1本で読むので、請求の1ページ（取引先を結合）・全件数・消し込み
+		assertThat(one).isEqualTo(3);
+		assertThat(twenty).isEqualTo(3);
+	}
+
+	@Test
+	void 入金済みを含む複数の状態の検索のSQLの数は1ページの件数によらず3本() throws Throwable {
+		// 請求はどれも一部入金なので、20 件とも当たる（取引先は請求ごとに別）
+		long one = SQLの数(() -> mvc.perform(get("/invoices?status=PARTIALLY_PAID,PAID").param("size", "1"))
+			.andExpect(jsonPath("$.content.length()").value(1))
+			.andExpect(jsonPath("$.page.totalElements").value(INVOICES)));
+		long twenty = SQLの数(() -> mvc.perform(get("/invoices?status=PARTIALLY_PAID,PAID").param("size", "20"))
+			.andExpect(jsonPath("$.content.length()").value(INVOICES))
+			.andExpect(jsonPath("$.content[19].customerName").value("取引先19"))
+			.andExpect(jsonPath("$.content[19].allocations.length()").value(2)));
+
+		// ID を先に選ばず、請求の1ページ（取引先を結合）・全件数・消し込み
 		assertThat(one).isEqualTo(3);
 		assertThat(twenty).isEqualTo(3);
 	}

@@ -50,7 +50,11 @@ record InvoiceSearchCondition(Set<InvoiceStatus> status,
 	/** 指定した条件だけを WHERE に並べる（省いた条件は SQL に出さないので、索引の選び方を邪魔しない）。 */
 	Specification<Invoice> toSpecification() {
 		List<Specification<Invoice>> conditions = new ArrayList<>();
-		if (!status.isEmpty()) {
+		if (searchesByHasBalance()) {
+			// 残高のある請求をまとめて探すときは、延滞の一覧と同じ列で比べる。状態の IN のままだと、古い入金済みの請求を大量に読み飛ばす（V6）
+			conditions.add((invoice, query, cb) -> cb.equal(invoice.get("hasBalance"), true));
+		}
+		else if (!status.isEmpty()) {
 			conditions.add((invoice, query, cb) -> invoice.get("status").in(status));
 		}
 		if (dueFrom != null) {
@@ -60,6 +64,26 @@ record InvoiceSearchCondition(Set<InvoiceStatus> status,
 			conditions.add((invoice, query, cb) -> cb.lessThanOrEqualTo(invoice.<LocalDate>get("dueDate"), dueTo));
 		}
 		return Specification.allOf(conditions);
+	}
+
+	/** 残高のある状態をすべて（かつ、それだけを）指定したか。そのときは状態でなく、残高があるかの列で比べる。 */
+	private boolean searchesByHasBalance() {
+		return status.equals(InvoiceStatus.withBalance());
+	}
+
+	/**
+	 * {@link #toSpecification()} と取引先の条件の列と、並びの列（期日・ID）が、1つの索引（V4・V6）にそろうか。期日の範囲は、どの索引でもそろう。
+	 * <ul>
+	 * <li>取引先で絞るとき: 状態を指定しなければそろう（{@code ix_invoice_customer_due}）。取引先と、状態か残高があるかの両方を持つ索引は無い
+	 * <li>絞らないとき: 状態なし（{@code ix_invoice_due}）・状態1つ（{@code ix_invoice_status_due}）・残高あり（{@code ix_invoice_has_balance_due}）ならそろう。
+	 * 入金済みを含む複数の状態は、状態の IN のままで、索引の中では状態ごとに期日が並ぶので、そろわない
+	 * </ul>
+	 */
+	boolean fitsOneIndex(CustomerCondition customer) {
+		if (customer.isSpecified()) {
+			return status.isEmpty();
+		}
+		return status.size() <= 1 || searchesByHasBalance();
 	}
 
 	/**

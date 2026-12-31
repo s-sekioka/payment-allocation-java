@@ -40,6 +40,13 @@ public class Invoice {
 	@Column(nullable = false)
 	private Yen balance;
 
+	/**
+	 * 残高があるか。MySQL が残高から計算する列（V6）で、延滞の一覧と、残高のある請求の検索の条件にだけ使う（索引 {@code ix_invoice_has_balance_due}）。
+	 * 残高を変えてもこの欄は変わらないので、Java からは読まない（getter を作らない）。残高を見るときは {@link #getBalance()} を使う。
+	 */
+	@Column(nullable = false, insertable = false, updatable = false)
+	private boolean hasBalance;
+
 	@Column(nullable = false)
 	private LocalDate dueDate;
 

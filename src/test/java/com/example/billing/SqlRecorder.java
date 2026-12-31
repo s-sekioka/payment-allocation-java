@@ -2,6 +2,7 @@ package com.example.billing;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.function.Executable;
@@ -20,16 +21,29 @@ public class SqlRecorder implements StatementInspector {
 	public static final String PROPERTY = "spring.jpa.properties.hibernate.session_factory.statement_inspector="
 			+ "com.example.billing.SqlRecorder";
 
-	private static final ThreadLocal<List<Recorded>> RECORDING = new ThreadLocal<>();
+	private static final ThreadLocal<Recording> RECORDING = new ThreadLocal<>();
 
 	/** 書き留めた SQL の 1 本。 */
 	public record Recorded(String sql, boolean inTransaction, boolean readOnly) {
 	}
 
+	/** 書き留める先と、SQL を出す直前に呼ぶもの。 */
+	private record Recording(List<Recorded> recorded, Consumer<String> beforeSql) {
+	}
+
 	/** {@code action} の間に出た SQL を、出た順に返す。 */
 	public static List<Recorded> record(Executable action) throws Throwable {
+		return record(sql -> {
+		}, action);
+	}
+
+	/**
+	 * {@link #record(Executable)} と同じ。さらに、SQL を DB に出す直前に、その SQL を渡して {@code beforeSql} を呼ぶ。
+	 * 同じスレッドで割り込むので、「この SQL の前に別の接続が変えた」を待ち合わせなしで作れる。
+	 */
+	public static List<Recorded> record(Consumer<String> beforeSql, Executable action) throws Throwable {
 		List<Recorded> recorded = new ArrayList<>();
-		RECORDING.set(recorded);
+		RECORDING.set(new Recording(recorded, beforeSql));
 		try {
 			action.execute();
 		}
@@ -41,10 +55,11 @@ public class SqlRecorder implements StatementInspector {
 
 	@Override
 	public String inspect(String sql) {
-		List<Recorded> recorded = RECORDING.get();
-		if (recorded != null) {
-			recorded.add(new Recorded(sql, TransactionSynchronizationManager.isActualTransactionActive(),
+		Recording recording = RECORDING.get();
+		if (recording != null) {
+			recording.recorded().add(new Recorded(sql, TransactionSynchronizationManager.isActualTransactionActive(),
 					TransactionSynchronizationManager.isCurrentTransactionReadOnly()));
+			recording.beforeSql().accept(sql);
 		}
 		return sql;
 	}

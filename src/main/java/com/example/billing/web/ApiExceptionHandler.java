@@ -18,6 +18,8 @@ import com.example.billing.payment.PaidOnBeforeMinimumException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.TypeMismatchException;
+import org.springframework.core.NestedExceptionUtils;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -114,6 +116,19 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 	ProblemDetail dueDateAfterMaximum(DueDateAfterMaximumException e) {
 		log.warn("上限より後の期日を受けませんでした: dueDate={} maximum={}", e.dueDate(), e.maximum());
 		return invalidContent(List.of(fieldError("dueDate", "Max")));
+	}
+
+	/**
+	 * 行のロックを待ちきれなかった（上限は application.properties の {@code innodb_lock_wait_timeout}）か、デッドロックで戻された。
+	 * トランザクションは戻っていて何も記録していないので、同じ要求をそのまま送り直してよい。サーバーの不具合の 500 と分けて 503 にする。
+	 * 想定内なので、スタックトレースは出さない。
+	 */
+	@ExceptionHandler(PessimisticLockingFailureException.class)
+	ProblemDetail lockNotAcquired(PessimisticLockingFailureException e, WebRequest request) {
+		log.warn("ロックを取れませんでした: {} 原因={}", request.getDescription(false),
+				NestedExceptionUtils.getMostSpecificCause(e).getMessage());
+		return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+				"ほかの処理と重なったため、記録せずに中止しました。もう一度送ってください");
 	}
 
 	/** 想定外の例外。ここで受け止めるとログに出なくなるので、ここで ERROR として出す。 */
