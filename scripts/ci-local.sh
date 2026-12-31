@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # CI（.github/workflows/ci.yml）と同じ一式を手元で流す。GitHub Actions が動かないとき（無料枠を使い切ったときなど）の、マージの前の全体の確認の予備。
 # Git Bash から ./scripts/ci-local.sh で流す。Docker が要る（Testcontainers の MySQL と gitleaks）。
+# CI は、同じコードで通っていれば build・全テストと PIT を飛ばす。ここでは、いつも全部流す。
 # 最後に、PR の本文に貼れる形で結果を出す。
 set -u
 
