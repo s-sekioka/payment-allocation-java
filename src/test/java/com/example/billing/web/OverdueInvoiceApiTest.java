@@ -109,6 +109,18 @@ class OverdueInvoiceApiTest {
 	}
 
 	@Test
+	void 残高が1円でも残っていれば延滞に入れる() throws Exception {
+		// 残高があるかは MySQL の列（V6 の has_balance）が決めるので、境目を DB を通して確かめる
+		long invoiceId = 請求を作る(10_000, LocalDate.of(2026, 10, 1));
+		allocationService.receive(invoiceId, new Yen(9_999), PAID_ON);
+
+		mvc.perform(get("/invoices/overdue"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content[*].id").value(ids(invoiceId)))
+			.andExpect(jsonPath("$.content[0].balance").value(1));
+	}
+
+	@Test
 	void 今日は日本の日付で数え日本の0時の前はまだ期日の当日() throws Exception {
 		long dueNov1 = 請求を作る(10_000, LocalDate.of(2026, 11, 1));
 		// 日本の 11-01 23:59:59.999999（UTC でも 11-01）

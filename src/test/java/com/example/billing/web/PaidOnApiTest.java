@@ -204,6 +204,18 @@ class PaidOnApiTest {
 		assertThat(count("payment")).isZero();
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "2026-11-01T15:00:00.000Z", "2026-11-02T00:00:00" })
+	void 振込日が時刻つきなら時刻を捨てずに400で項目名と理由を返し何も残らない(String paidOn) throws Exception {
+		// 1 つ目は、日本の 11-02 の 0:00 を JavaScript の Date のまま送った形。時刻と Z を捨てて受けると、振込日が 1 日前の 11-01 になる
+		pay(1_000, paidOn).andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.errors.length()").value(1))
+			.andExpect(jsonPath("$.errors[0].field").value("paidOn"))
+			.andExpect(jsonPath("$.errors[0].reason").value("InvalidFormat"));
+
+		assertThat(count("payment")).isZero();
+	}
+
 	@Test
 	void 請求の詳細と検索の入金の内訳に振込日を出す() throws Exception {
 		pay(3_000, "2026-10-28").andExpect(status().isCreated());

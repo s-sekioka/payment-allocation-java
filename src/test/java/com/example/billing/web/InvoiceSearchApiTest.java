@@ -161,7 +161,29 @@ class InvoiceSearchApiTest {
 		mvc.perform(get("/invoices?status=" + statuses))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.content[*].id").value(ids(unpaid, partiallyPaid)));
+		// 残高のある状態の片方だけなら、もう片方は混ぜない（残高ありの列では絞らない）
+		mvc.perform(get("/invoices").param("status", "UNPAID"))
+			.andExpect(jsonPath("$.content[*].id").value(ids(unpaid)));
+		mvc.perform(get("/invoices").param("status", "PARTIALLY_PAID"))
+			.andExpect(jsonPath("$.content[*].id").value(ids(partiallyPaid)));
 		mvc.perform(get("/invoices").param("status", "PAID")).andExpect(jsonPath("$.content[*].id").value(ids(paid)));
+	}
+
+	@Test
+	void 状態の指定に入金済みを含めると入金済みも返す() throws Exception {
+		long customerId = 取引先を作る("株式会社テスト");
+		long unpaid = 請求を作る(customerId, 10_000, NOV_30);
+		long partiallyPaid = 請求を作る(customerId, 10_000, NOV_30);
+		allocationService.receive(partiallyPaid, new Yen(1_000), PAID_ON);
+		long paid = 請求を作る(customerId, 10_000, NOV_30);
+		allocationService.receive(paid, new Yen(10_000), PAID_ON);
+
+		// 残高のある状態がそろっていても、入金済みも頼まれているので、残高ありの列では絞らない
+		mvc.perform(get("/invoices?status=UNPAID,PARTIALLY_PAID,PAID"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content[*].id").value(ids(unpaid, partiallyPaid, paid)));
+		mvc.perform(get("/invoices?status=UNPAID,PAID"))
+			.andExpect(jsonPath("$.content[*].id").value(ids(unpaid, paid)));
 	}
 
 	@Test
@@ -303,6 +325,34 @@ class InvoiceSearchApiTest {
 			.andExpect(jsonPath("$.content[*].id").value(ids(invoiceIds[4])));
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "status=UNPAID,PAID", "status=UNPAID&customerId=%d" })
+	void IDを先に選ばず1本で読む検索も期日とIDの順に区切りページの情報を添える(String condition) throws Exception {
+		long customerId = 取引先を作る("株式会社テスト");
+		long dec1 = 請求を作る(customerId, 1_000, LocalDate.of(2026, 12, 1));
+		long nov30first = 請求を作る(customerId, 1_000, NOV_30);
+		long nov29 = 請求を作る(customerId, 1_000, NOV_30.minusDays(1));
+		long nov30second = 請求を作る(customerId, 1_000, NOV_30);
+		long nov30third = 請求を作る(customerId, 1_000, NOV_30);
+		// 一部入金の請求は条件に当たらないので、ページにも全件数にも入らない
+		long partiallyPaid = 請求を作る(customerId, 1_000, NOV_30);
+		allocationService.receive(partiallyPaid, new Yen(1), PAID_ON);
+		String url = "/invoices?" + condition.formatted(customerId);
+
+		mvc.perform(get(url).param("page", "0").param("size", "2"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content[*].id").value(ids(nov29, nov30first)));
+		mvc.perform(get(url).param("page", "1").param("size", "2"))
+			.andExpect(jsonPath("$.content[*].id").value(ids(nov30second, nov30third)))
+			.andExpect(jsonPath("$.page.number").value(1))
+			.andExpect(jsonPath("$.page.size").value(2))
+			.andExpect(jsonPath("$.page.totalElements").value(5))
+			.andExpect(jsonPath("$.page.totalPages").value(3));
+		mvc.perform(get(url).param("page", "2").param("size", "2"))
+			.andExpect(jsonPath("$.content[*].id").value(ids(dec1)))
+			.andExpect(jsonPath("$.page.totalElements").value(5));
+	}
+
 	@Test
 	void pageとsizeを省くと0ページ目を20件で区切る() throws Exception {
 		long customerId = 取引先を作る("株式会社テスト");
@@ -340,7 +390,9 @@ class InvoiceSearchApiTest {
 	@ParameterizedTest
 	@CsvSource({ "size, 101, Max", "size, 0, Positive", "size, abc, InvalidFormat", "page, -1, PositiveOrZero",
 			"page, 21474837, Max", "customerId, 0, Positive", "customerId, x, InvalidFormat",
-			"status, UNKNOWN, InvalidFormat", "dueFrom, 2026-13-01, InvalidFormat", "dueFrom, 2026/12/01, InvalidFormat", "dueTo, 2026/12/01, InvalidFormat" })
+			"status, UNKNOWN, InvalidFormat", "dueFrom, 2026-13-01, InvalidFormat", "dueFrom, 2026/12/01, InvalidFormat", "dueTo, 2026/12/01, InvalidFormat",
+			"dueFrom, 2026-11-29T15:00:00.000Z, InvalidFormat", "dueFrom, 2026-11-30T00:00:00, InvalidFormat",
+			"dueTo, 2026-11-29T15:00:00.000Z, InvalidFormat", "dueTo, 2026-11-30T00:00:00, InvalidFormat" })
 	void 条件やページの指定が誤っていると400で項目名と理由を返す(String field, String value, String reason)
 			throws Exception {
 		// 日本語のロケールでは短い日付の形 y/MM/dd で / の日付を読めてしまうので、ISO の指定が抜けたら赤にする

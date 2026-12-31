@@ -59,10 +59,11 @@ class PaymentAllocationServiceTest {
 
 	/**
 	 * ロックを持つ側が放す合図を待つ間に、別の取引を待つ上限（後の取引がロックで待ち始めるまで・入金する側が終わるまで）。
-	 * ロックを持つ側の上限より短くする。同じだと、どちらの待ちが先に切れるかが競り合いで決まり、持つ側が先に切れるとロックが放されて、
+	 * ロックを持つ側の上限（RELEASE_LIMIT_SECONDS）と、アプリの行のロック待ちの上限（application.properties の 5 秒）の、どちらよりも短くする。
+	 * 同じだと、どちらの待ちが先に切れるかが競り合いで決まる。持つ側が先に切れてロックが放されたり、待つ側がロック待ちの上限で戻されたりすると、
 	 * 確かめたい失敗ではなく別の例外で赤になることがある。
 	 */
-	private static final long LOCK_WAIT_LIMIT_SECONDS = RELEASE_LIMIT_SECONDS / 2;
+	private static final long LOCK_WAIT_LIMIT_SECONDS = 4;
 
 	@Autowired
 	PaymentAllocationService service;

@@ -11,9 +11,14 @@ import org.springframework.data.jpa.domain.Specification;
  */
 record CustomerCondition(@Positive Long customerId) {
 
+	/** 取引先で絞るか。 */
+	boolean isSpecified() {
+		return customerId != null;
+	}
+
 	/** 省いたら WHERE に出さない。取引先は請求の {@code customer_id} の列で比べる（取引先の表を結合しない）。 */
 	Specification<Invoice> toSpecification() {
-		if (customerId == null) {
+		if (!isSpecified()) {
 			return Specification.unrestricted();
 		}
 		return (invoice, query, cb) -> cb.equal(invoice.get("customer").get("id"), customerId);
